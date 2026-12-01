@@ -114,6 +114,67 @@ expect(UsageAPI.parseMuseUsage([
     "subs_usage": ["window": ["window_duration_mins": 300]],
 ]) == nil, "A Muse window without a used percent should be ignored")
 
+let geminiModels: [String: Any] = [
+    "buckets": [
+        ["modelId": "gemini-2.5-pro", "remainingFraction": 0.25, "resetTime": "2026-09-02T20:00:00Z", "tokenType": "WTUS"],
+        ["modelId": "gemini-3-flash", "remainingFraction": 0.9, "resetTime": "2026-09-02T21:00:00Z"],
+        ["modelId": "gemini-3.8-flash-tiered", "resetTime": "2026-09-02T19:00:00Z"],
+        ["modelId": "gemini-3.5-flash-lite", "remainingFraction": 0.1, "resetTime": "2026-09-02T18:00:00Z"],
+        ["modelId": "gemini-3.1-flash-image", "remainingFraction": 0.0, "resetTime": "2026-09-02T18:00:00Z"],
+        ["modelId": "claude-opus-5-5-high", "remainingFraction": 0.05, "resetTime": "2026-09-02T18:00:00Z"],
+        ["modelId": "tab_flash_lite_preview", "remainingFraction": 1],
+    ],
+]
+let geminiSummary: [String: Any] = [
+    "groups": [[
+        "displayName": "Claude and GPT models",
+        "buckets": [
+            ["bucketId": "3p-weekly", "window": "weekly", "remainingFraction": 0.6, "resetTime": "2026-09-08T16:00:00Z"],
+            ["bucketId": "3p-5h", "window": "5h", "remainingFraction": 1, "resetTime": "2026-09-02T21:00:00Z"],
+            ["bucketId": "3p-daily", "window": "daily", "disabled": true, "remainingFraction": 1],
+        ],
+    ]],
+]
+let geminiUsage = UsageAPI.parseGeminiQuota(models: geminiModels, summary: geminiSummary)
+expect(geminiUsage?.windows.map(\.label) == ["Pro", "Flash", "Claude wk", "Claude 5h"],
+       "Gemini should show Pro, Flash, and each enabled summary bucket")
+expect(geminiUsage?.windows.first?.remainingPercent == 25, "Gemini Pro remaining quota should come from its fraction")
+expect(geminiUsage?.windows[1].remainingPercent == 0,
+       "A Gemini bucket with a reset time but no fraction is exhausted")
+expect(geminiUsage?.windows[1].resetsAt == UsageAPI.parseDate("2026-09-02T19:00:00Z"),
+       "Gemini Flash should reset when its tightest model resets")
+expect(geminiUsage?.windows[2].remainingPercent == 60, "The weekly summary bucket should keep its fraction")
+expect(geminiUsage?.windows[2].durationMinutes == 10_080, "A weekly summary bucket should be weekly")
+expect(UsageAPI.parseGeminiQuota(models: ["buckets": [["modelId": "tab_jump", "remainingFraction": 1]]], summary: nil) == nil,
+       "Completion-only Gemini buckets should not publish windows")
+expect(UsageAPI.parseGeminiQuota(
+    models: ["buckets": [["modelId": "gemini-4-neon", "remainingFraction": 0.5]]],
+    summary: nil
+)?.windows.first?.label == "Gemini", "Unknown Gemini families should fall back to one Gemini row")
+expect(UsageAPI.geminiProject(["cloudaicompanionProject": "example-project"]) == "example-project",
+       "A string Code Assist project should be used")
+expect(UsageAPI.geminiProject(["cloudaicompanionProject": ["id": "example-project"]]) == "example-project",
+       "An object Code Assist project should be used")
+expect(UsageAPI.geminiProject([:]) == nil, "A missing Code Assist project should be reported")
+
+let geminiCredentialJSON = #"{"token":{"access_token":"not-a-real-token","expiry":"2026-09-02T10:08:59.994334-07:00"},"auth_method":"consumer"}"#
+let geminiCredential = AccountStore.parseGeminiCredential(
+    "go-keyring-base64:" + Data(geminiCredentialJSON.utf8).base64EncodedString()
+)
+expect(geminiCredential?.accessToken == "not-a-real-token", "The go-keyring Gemini credential should decode")
+expect(geminiCredential?.expiry.map { abs($0.timeIntervalSince1970 - 1_788_368_939.994334) < 0.001 } == true,
+       "Go RFC 3339 expiry with microseconds and an offset should parse")
+expect(geminiCredential?.isExpired(at: Date(timeIntervalSince1970: 1_788_368_000)) == false,
+       "A Gemini token well before expiry should be usable")
+expect(geminiCredential?.isExpired(at: Date(timeIntervalSince1970: 1_788_368_900)) == true,
+       "A Gemini token inside the refresh margin should be renewed")
+let hexCredential = "go-keyring-encoded:" + Data(geminiCredentialJSON.utf8).map { String(format: "%02x", $0) }.joined()
+expect(AccountStore.parseGeminiCredential(hexCredential)?.accessToken == "not-a-real-token",
+       "The hex go-keyring Gemini credential should decode")
+expect(AccountStore.parseGeminiCredential("go-keyring-base64:not base64") == nil,
+       "A corrupt Gemini credential should be ignored")
+expect(!Provider.gemini.supportsIsolatedLogin, "Gemini has one Keychain login, so isolated sign-in is unavailable")
+
 let tight = UsageWindow(
     label: "Weekly",
     shortLabel: "W",
@@ -178,6 +239,19 @@ let isolatedMuse = AccountProfile(
 expect(AccountStore.signInCommand(for: isolatedMuse, executable: "/usr/local/bin/muse")
     == "env XDG_CONFIG_HOME='/tmp/muse-home' '/usr/local/bin/muse' login",
     "Isolated Muse reauthentication should point XDG_CONFIG_HOME at the parent of its config directory")
+
+let defaultGemini = AccountProfile(
+    id: "gemini:test",
+    provider: .gemini,
+    name: "Gemini",
+    homePath: nil,
+    source: "test"
+)
+expect(AccountStore.signInCommand(for: defaultGemini, executable: "/usr/local/bin/agy")
+    == "env AGY_CLI_DISABLE_AUTO_UPDATE=true '/usr/local/bin/agy'",
+    "Gemini reauthentication should launch Antigravity without its self-updater")
+expect(AccountStore.providerEnvironment(defaultGemini)["AGY_CLI_DISABLE_AUTO_UPDATE"] == "true",
+    "Gemini token refresh must not let the CLI replace its binary")
 
 let timeoutStarted = Date()
 let timeoutResult = AccountStore.run("/bin/sleep", ["5"], timeout: 0.05)

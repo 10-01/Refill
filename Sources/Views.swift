@@ -442,7 +442,9 @@ struct SettingsView: View {
                     Menu {
                         ForEach(Provider.allCases) { provider in
                             Button("Use current \(provider.title) login") { addCurrent(provider) }
-                            Button("Sign in to another \(provider.title) account") { addAnother(provider) }
+                            if provider.supportsIsolatedLogin {
+                                Button("Sign in to another \(provider.title) account") { addAnother(provider) }
+                            }
                         }
                     } label: {
                         Text("Add account")

@@ -5,6 +5,7 @@ enum Provider: String, Codable, CaseIterable, Identifiable {
     case codex
     case grok
     case muse
+    case gemini
 
     var id: String { rawValue }
 
@@ -14,6 +15,7 @@ enum Provider: String, Codable, CaseIterable, Identifiable {
         case .codex: return "Codex"
         case .grok: return "Grok"
         case .muse: return "Muse"
+        case .gemini: return "Gemini"
         }
     }
 
@@ -23,6 +25,7 @@ enum Provider: String, Codable, CaseIterable, Identifiable {
         case .codex: return "O"
         case .grok: return "X"
         case .muse: return "M"
+        case .gemini: return "G"
         }
     }
 
@@ -34,10 +37,16 @@ enum Provider: String, Codable, CaseIterable, Identifiable {
         case .codex: return "CODEX_HOME"
         case .grok: return "GROK_HOME"
         case .muse: return "XDG_CONFIG_HOME"
+        case .gemini: return "ANTIGRAVITY_APP_DATA_DIR"
         }
     }
 
-    var cliName: String { rawValue }
+    /// Gemini quota comes from the Antigravity CLI, whose command is `agy`.
+    var cliName: String { self == .gemini ? "agy" : rawValue }
+
+    /// Antigravity keeps one Google login in the macOS Keychain for every
+    /// data directory, so a second isolated Gemini login is not possible.
+    var supportsIsolatedLogin: Bool { self != .gemini }
 }
 
 struct AccountProfile: Codable, Hashable, Identifiable {

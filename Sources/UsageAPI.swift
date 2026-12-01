@@ -205,6 +205,183 @@ enum UsageAPI {
         )
     }
 
+    enum GeminiFailure: Error, Equatable {
+        case unauthorized
+        case other(String)
+
+        var message: String {
+            switch self {
+            case .unauthorized: return "Sign in again"
+            case .other(let message): return message
+            }
+        }
+    }
+
+    /// Google routes Code Assist requests by client. The Antigravity product
+    /// key in the user agent selects the consumer Google AI plan; Refill names
+    /// itself first so the request stays identifiable.
+    private static let geminiHeaders = [
+        "Accept": "application/json",
+        "Content-Type": "application/json",
+        "User-Agent": "Refill/1 (antigravity)",
+    ]
+    private static let geminiEndpoint = "https://cloudcode-pa.googleapis.com/v1internal:"
+
+    static func fetchGemini(token: String) -> Result<ProviderUsage, GeminiFailure> {
+        func call(_ method: String, _ body: [String: Any]) -> Result<[String: Any], GeminiFailure> {
+            let payload = (try? JSONSerialization.data(withJSONObject: body)) ?? Data("{}".utf8)
+            let (data, status, error) = post(
+                geminiEndpoint + method,
+                token: token,
+                headers: geminiHeaders,
+                body: payload
+            )
+            if status == 401 { return .failure(.unauthorized) }
+            if status == 429 { return .failure(.other("Gemini quota is busy, try again shortly")) }
+            if let error, data == nil { return .failure(.other(error)) }
+            guard status == 200,
+                  let data,
+                  let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+            else { return .failure(.other(status == 0 ? "Offline" : "Service returned \(status)")) }
+            return .success(json)
+        }
+
+        let load: [String: Any]
+        switch call("loadCodeAssist", [
+            "metadata": [
+                "ideType": "ANTIGRAVITY",
+                "platform": "PLATFORM_UNSPECIFIED",
+                "pluginType": "GEMINI",
+            ],
+        ]) {
+        case .success(let value): load = value
+        case .failure(let failure): return .failure(failure)
+        }
+        guard let project = geminiProject(load) else {
+            return .failure(.other("Finish Antigravity setup to see Gemini quota"))
+        }
+
+        let body = ["project": project]
+        let models = call("retrieveUserQuota", body)
+        let summary = call("retrieveUserQuotaSummary", body)
+        if case .failure(let failure) = models, case .failure = summary {
+            return .failure(failure)
+        }
+        guard let usage = parseGeminiQuota(
+            models: try? models.get(),
+            summary: try? summary.get()
+        ) else {
+            return .failure(.other("No quota windows returned"))
+        }
+        return .success(usage)
+    }
+
+    static func geminiProject(_ load: [String: Any]) -> String? {
+        let value = load["cloudaicompanionProject"]
+        let project = (value as? String) ?? ((value as? [String: Any])?["id"] as? String)
+        let trimmed = project?.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed?.isEmpty == false ? trimmed : nil
+    }
+
+    /// Builds Gemini rows from Code Assist quota. Per-model buckets become a
+    /// Pro row and a Flash row, each showing the tightest model in its family.
+    /// Summary groups, such as the shared Claude and GPT pool, add their own
+    /// five-hour and weekly rows.
+    static func parseGeminiQuota(
+        models: [String: Any]?,
+        summary: [String: Any]?,
+        fetchedAt: Date = Date()
+    ) -> ProviderUsage? {
+        var windows: [UsageWindow] = []
+
+        struct Bucket {
+            let modelID: String
+            let remaining: Double
+            let reset: Date?
+        }
+        let buckets = ((models?["buckets"] as? [[String: Any]]) ?? []).compactMap { value -> Bucket? in
+            guard let modelID = (value["modelId"] as? String)?.lowercased(),
+                  modelID.hasPrefix("gemini-"),
+                  let remaining = geminiRemainingFraction(value)
+            else { return nil }
+            return Bucket(modelID: modelID, remaining: remaining, reset: parseDate(value["resetTime"]))
+        }
+
+        func family(_ label: String, _ short: String, _ matches: (String) -> Bool) -> UsageWindow? {
+            let members = buckets.filter { matches($0.modelID) }
+            guard let tightest = members.map(\.remaining).min() else { return nil }
+            let reset = members
+                .filter { $0.remaining == tightest }
+                .compactMap(\.reset)
+                .min()
+            return UsageWindow(
+                label: label,
+                shortLabel: short,
+                usedPercent: max(0, min(100, (1 - tightest) * 100)),
+                resetsAt: reset,
+                durationMinutes: nil
+            )
+        }
+
+        let pro = family("Pro", "P") { $0.contains("-pro") }
+        let flash = family("Flash", "F") {
+            $0.contains("flash") && !$0.contains("lite") && !$0.contains("image")
+        }
+        if let pro { windows.append(pro) }
+        if let flash { windows.append(flash) }
+        if pro == nil, flash == nil, let any = family("Gemini", "G", { _ in true }) {
+            windows.append(any)
+        }
+
+        for group in (summary?["groups"] as? [[String: Any]]) ?? [] {
+            let groupName = (group["displayName"] as? String)?
+                .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let prefix = groupName.split(separator: " ").first.map(String.init) ?? "Shared"
+            let groupBuckets = ((group["buckets"] as? [[String: Any]]) ?? [])
+                .filter { $0["disabled"] as? Bool != true }
+            for bucket in groupBuckets {
+                guard let remaining = geminiRemainingFraction(bucket) else { continue }
+                let window = (bucket["window"] as? String)?.lowercased() ?? ""
+                let suffix: String
+                let minutes: Int?
+                switch window {
+                case "5h":
+                    suffix = "5h"
+                    minutes = 300
+                case "weekly":
+                    suffix = "wk"
+                    minutes = 10_080
+                case "daily":
+                    suffix = "day"
+                    minutes = 1_440
+                default:
+                    suffix = window.isEmpty ? "" : window
+                    minutes = nil
+                }
+                let label = suffix.isEmpty ? prefix : "\(prefix) \(suffix)"
+                guard !windows.contains(where: { $0.label == label }) else { continue }
+                windows.append(UsageWindow(
+                    label: label,
+                    shortLabel: String(prefix.prefix(1)).uppercased() + suffix,
+                    usedPercent: max(0, min(100, (1 - remaining) * 100)),
+                    resetsAt: parseDate(bucket["resetTime"]),
+                    durationMinutes: minutes
+                ))
+            }
+        }
+
+        return windows.isEmpty ? nil : ProviderUsage(windows: windows, fetchedAt: fetchedAt)
+    }
+
+    /// Google's JSON omits a zero `remainingFraction`. A bucket that still
+    /// carries a reset time but no fraction is exhausted, not unknown.
+    private static func geminiRemainingFraction(_ bucket: [String: Any]) -> Double? {
+        if let value = (bucket["remainingFraction"] as? NSNumber)?.doubleValue, value.isFinite {
+            return max(0, min(1, value))
+        }
+        return bucket["resetTime"] != nil ? 0 : nil
+    }
+
     private static func post(
         _ urlString: String,
         token: String,

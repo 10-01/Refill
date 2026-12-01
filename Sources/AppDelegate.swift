@@ -20,7 +20,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         modelObserver = model.objectWillChange.sink { [weak self] _ in
             DispatchQueue.main.async { self?.updateStatusItem() }
         }
-        model.adoptMuseAccountIfNeeded()
+        model.adoptNewProviderAccountsIfNeeded()
         updateStatusItem()
         model.refreshAll()
 
@@ -302,7 +302,8 @@ enum ProofRenderer {
         let claude = model.accounts.filter { $0.provider == .claude }
         let codex = model.accounts.filter { $0.provider == .codex }
         let grok = model.accounts.first { $0.provider == .grok }
-        let selected = [claude.first, claude.dropFirst().first, codex.first, codex.last, grok].compactMap { $0 }
+        let gemini = model.accounts.first { $0.provider == .gemini }
+        let selected = [claude.first, codex.last, grok, gemini].compactMap { $0 }
         let selectedIDs = Set(selected.map(\.id))
         model.accounts = selected
         model.states = model.states.filter { selectedIDs.contains($0.key) }
