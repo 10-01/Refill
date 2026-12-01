@@ -261,16 +261,12 @@ enum UsageAPI {
             return .failure(.other("Finish Antigravity setup to see Gemini quota"))
         }
 
-        let body = ["project": project]
-        let models = call("retrieveUserQuota", body)
-        let summary = call("retrieveUserQuotaSummary", body)
-        if case .failure(let failure) = models, case .failure = summary {
-            return .failure(failure)
+        let models: [String: Any]
+        switch call("retrieveUserQuota", ["project": project]) {
+        case .success(let value): models = value
+        case .failure(let failure): return .failure(failure)
         }
-        guard let usage = parseGeminiQuota(
-            models: try? models.get(),
-            summary: try? summary.get()
-        ) else {
+        guard let usage = parseGeminiQuota(models: models) else {
             return .failure(.other("No quota windows returned"))
         }
         return .success(usage)
@@ -285,11 +281,10 @@ enum UsageAPI {
 
     /// Builds Gemini rows from Code Assist quota. Per-model buckets become a
     /// Pro row and a Flash row, each showing the tightest model in its family.
-    /// Summary groups, such as the shared Claude and GPT pool, add their own
-    /// five-hour and weekly rows.
+    /// Only `gemini-*` models count. Other models sold through the same
+    /// subscription, such as Claude and GPT in Antigravity, are left out.
     static func parseGeminiQuota(
         models: [String: Any]?,
-        summary: [String: Any]?,
         fetchedAt: Date = Date()
     ) -> ProviderUsage? {
         var windows: [UsageWindow] = []
@@ -331,43 +326,6 @@ enum UsageAPI {
         if let flash { windows.append(flash) }
         if pro == nil, flash == nil, let any = family("Gemini", "G", { _ in true }) {
             windows.append(any)
-        }
-
-        for group in (summary?["groups"] as? [[String: Any]]) ?? [] {
-            let groupName = (group["displayName"] as? String)?
-                .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            let prefix = groupName.split(separator: " ").first.map(String.init) ?? "Shared"
-            let groupBuckets = ((group["buckets"] as? [[String: Any]]) ?? [])
-                .filter { $0["disabled"] as? Bool != true }
-            for bucket in groupBuckets {
-                guard let remaining = geminiRemainingFraction(bucket) else { continue }
-                let window = (bucket["window"] as? String)?.lowercased() ?? ""
-                let suffix: String
-                let minutes: Int?
-                switch window {
-                case "5h":
-                    suffix = "5h"
-                    minutes = 300
-                case "weekly":
-                    suffix = "wk"
-                    minutes = 10_080
-                case "daily":
-                    suffix = "day"
-                    minutes = 1_440
-                default:
-                    suffix = window.isEmpty ? "" : window
-                    minutes = nil
-                }
-                let label = suffix.isEmpty ? prefix : "\(prefix) \(suffix)"
-                guard !windows.contains(where: { $0.label == label }) else { continue }
-                windows.append(UsageWindow(
-                    label: label,
-                    shortLabel: String(prefix.prefix(1)).uppercased() + suffix,
-                    usedPercent: max(0, min(100, (1 - remaining) * 100)),
-                    resetsAt: parseDate(bucket["resetTime"]),
-                    durationMinutes: minutes
-                ))
-            }
         }
 
         return windows.isEmpty ? nil : ProviderUsage(windows: windows, fetchedAt: fetchedAt)

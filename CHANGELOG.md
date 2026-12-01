@@ -4,7 +4,7 @@ All notable changes are documented here.
 
 ## Unreleased
 
-- Added Gemini quota. Refill reads the Antigravity CLI's Google login and shows Gemini Pro, Gemini Flash, and the shared Claude and GPT five-hour and weekly windows for Google AI Pro, Ultra, and free accounts.
+- Added Gemini quota. Refill reads the Antigravity CLI's Google login and shows Gemini Pro and Gemini Flash quota for Google AI Pro, Ultra, and free accounts.
 - Added Muse Code quota. Refill shows the five-hour and weekly windows from the local Muse login. macOS prompts once so Refill can read that login from Keychain.
 - Grouped provider modules on cool chrome, with white sheets and sentence-case window labels.
 - Quota bars fill in ink. Orange is reserved for windows that are running low.

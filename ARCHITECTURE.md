@@ -34,11 +34,12 @@ Refill reads the Muse Code OAuth token for each home. On macOS the default login
 
 Gemini quota comes from the Antigravity CLI's Google login. The CLI stores it with go-keyring as the generic password `gemini` / `antigravity`, base64 JSON behind a `go-keyring-base64:` prefix. go-keyring writes through `/usr/bin/security`, so Refill reads it the same way without a Keychain prompt. Only `token.access_token` and `token.expiry` are used. The refresh token is never read into a request.
 
-Refill then makes the calls Antigravity makes against `https://cloudcode-pa.googleapis.com/v1internal:`:
+Refill then makes two of the calls Antigravity makes against `https://cloudcode-pa.googleapis.com/v1internal:`:
 
 1. `loadCodeAssist` returns the account's Code Assist project and plan, for example `g1-pro-tier` (Google AI Pro).
-2. `retrieveUserQuota` with that project returns per-model buckets with `remainingFraction` and `resetTime`. `gemini-*-pro*` models become the Pro row and non-lite, non-image `gemini-*flash*` models become the Flash row. Each row shows its tightest model.
-3. `retrieveUserQuotaSummary` returns pooled groups, currently `Claude and GPT models` with `5h` and `weekly` buckets. Each enabled bucket becomes a row named from the group's first word, such as `Claude 5h`.
+2. `retrieveUserQuota` with that project returns per-model buckets with `remainingFraction` and `resetTime`. `gemini-*-pro*` models become the Pro row and non-lite, non-image `gemini-*flash*` models become the Flash row. Each row shows its tightest model. If Google renames both families, the remaining `gemini-*` models form one Gemini row.
+
+The same buckets include Claude and GPT models that the subscription offers in Antigravity, and `retrieveUserQuotaSummary` reports their shared five-hour and weekly pool. Refill leaves both out so the Gemini account shows only Gemini quota.
 
 Google routes these calls by client. The user agent must name Antigravity, so Refill sends `Refill/1 (antigravity)`. Without it, the same token reaches the retired Gemini Code Assist for individuals tier, which returns no project and answers quota calls with 403. Google's JSON omits a zero `remainingFraction`, so a bucket with a reset time and no fraction is read as exhausted.
 

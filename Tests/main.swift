@@ -125,31 +125,18 @@ let geminiModels: [String: Any] = [
         ["modelId": "tab_flash_lite_preview", "remainingFraction": 1],
     ],
 ]
-let geminiSummary: [String: Any] = [
-    "groups": [[
-        "displayName": "Claude and GPT models",
-        "buckets": [
-            ["bucketId": "3p-weekly", "window": "weekly", "remainingFraction": 0.6, "resetTime": "2026-09-08T16:00:00Z"],
-            ["bucketId": "3p-5h", "window": "5h", "remainingFraction": 1, "resetTime": "2026-09-02T21:00:00Z"],
-            ["bucketId": "3p-daily", "window": "daily", "disabled": true, "remainingFraction": 1],
-        ],
-    ]],
-]
-let geminiUsage = UsageAPI.parseGeminiQuota(models: geminiModels, summary: geminiSummary)
-expect(geminiUsage?.windows.map(\.label) == ["Pro", "Flash", "Claude wk", "Claude 5h"],
-       "Gemini should show Pro, Flash, and each enabled summary bucket")
+let geminiUsage = UsageAPI.parseGeminiQuota(models: geminiModels)
+expect(geminiUsage?.windows.map(\.label) == ["Pro", "Flash"],
+       "Gemini should show only its own Pro and Flash families, not Claude or GPT")
 expect(geminiUsage?.windows.first?.remainingPercent == 25, "Gemini Pro remaining quota should come from its fraction")
 expect(geminiUsage?.windows[1].remainingPercent == 0,
        "A Gemini bucket with a reset time but no fraction is exhausted")
 expect(geminiUsage?.windows[1].resetsAt == UsageAPI.parseDate("2026-09-02T19:00:00Z"),
        "Gemini Flash should reset when its tightest model resets")
-expect(geminiUsage?.windows[2].remainingPercent == 60, "The weekly summary bucket should keep its fraction")
-expect(geminiUsage?.windows[2].durationMinutes == 10_080, "A weekly summary bucket should be weekly")
-expect(UsageAPI.parseGeminiQuota(models: ["buckets": [["modelId": "tab_jump", "remainingFraction": 1]]], summary: nil) == nil,
+expect(UsageAPI.parseGeminiQuota(models: ["buckets": [["modelId": "tab_jump", "remainingFraction": 1]]]) == nil,
        "Completion-only Gemini buckets should not publish windows")
 expect(UsageAPI.parseGeminiQuota(
-    models: ["buckets": [["modelId": "gemini-4-neon", "remainingFraction": 0.5]]],
-    summary: nil
+    models: ["buckets": [["modelId": "gemini-4-neon", "remainingFraction": 0.5]]]
 )?.windows.first?.label == "Gemini", "Unknown Gemini families should fall back to one Gemini row")
 expect(UsageAPI.geminiProject(["cloudaicompanionProject": "example-project"]) == "example-project",
        "A string Code Assist project should be used")

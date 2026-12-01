@@ -241,7 +241,7 @@ final class RefillModel: ObservableObject {
             profiles[3].id: .fresh(usage([("5 hours", 44, 7_200), ("Weekly", 22, 518_400)])),
             profiles[4].id: .stale(usage([("5 hours", 91, 3_600), ("Weekly", 48, 259_200)]), "Offline"),
             profiles[5].id: .fresh(usage([("Weekly", 35, 432_000)])),
-            profiles[6].id: .fresh(usage([("Pro", 64, 9_000), ("Flash", 18, 9_000), ("Claude 5h", 0, 9_000), ("Claude wk", 41, 518_400)])),
+            profiles[6].id: .fresh(usage([("Pro", 64, 9_000), ("Flash", 18, 9_000)])),
         ]
         let model = RefillModel(accounts: profiles, states: states)
         model.lastRefresh = now.addingTimeInterval(-30)
