@@ -75,10 +75,10 @@ enum AccountStore {
         return result
     }
 
-    static func includeDiscoveredMuse() throws -> [AccountProfile] {
+    static func includeDiscovered(_ provider: Provider) throws -> [AccountProfile] {
         var merged = Dictionary(uniqueKeysWithValues: accounts().map { ($0.id, $0) })
         var changed = false
-        for profile in discoverAccounts() where profile.provider == .muse && merged[profile.id] == nil {
+        for profile in discoverAccounts() where profile.provider == provider && merged[profile.id] == nil {
             merged[profile.id] = profile
             changed = true
         }
@@ -117,6 +117,11 @@ enum AccountStore {
     }
 
     static func addIsolated(_ provider: Provider, name: String) throws -> (AccountProfile, [AccountProfile]) {
+        guard provider.supportsIsolatedLogin else {
+            throw NSError(domain: "Refill", code: 3, userInfo: [
+                NSLocalizedDescriptionKey: "\(provider.title) keeps one login on this Mac. Use the current login instead.",
+            ])
+        }
         let identifier = UUID().uuidString.lowercased()
         var home = applicationSupport
             .appendingPathComponent("Providers", isDirectory: true)
@@ -185,6 +190,15 @@ enum AccountStore {
                 id: stableID(provider: .muse, path: nil),
                 provider: .muse,
                 name: "Muse",
+                homePath: nil,
+                source: "local"
+            ))
+        }
+        if geminiCredentialPresent() {
+            profiles.append(AccountProfile(
+                id: stableID(provider: .gemini, path: nil),
+                provider: .gemini,
+                name: "Gemini",
                 homePath: nil,
                 source: "local"
             ))
@@ -293,6 +307,7 @@ enum AccountStore {
                     .appendingPathComponent("muse", isDirectory: true)
             }
             return home.appendingPathComponent(".config/muse", isDirectory: true)
+        case .gemini: return home.appendingPathComponent(".gemini/antigravity-cli", isDirectory: true)
         }
     }
 
@@ -321,6 +336,8 @@ enum AccountStore {
             return fileExists(provider: profile.provider, homePath: profile.homePath, name: "auth.json")
         case .muse:
             return museCredentialPresent(profile)
+        case .gemini:
+            return geminiCredentialPresent()
         }
     }
 
@@ -340,10 +357,33 @@ enum AccountStore {
             candidates = ["\(home)/.grok/bin/grok", "\(home)/.local/bin/grok", "/opt/homebrew/bin/grok"]
         case "muse":
             candidates = ["\(home)/.local/bin/muse", "/opt/homebrew/bin/muse", "/usr/local/bin/muse"]
+        case "agy":
+            candidates = [
+                "\(home)/.local/bin/agy", "\(home)/.local/bin/antigravity",
+                "/opt/homebrew/bin/agy", "/usr/local/bin/agy",
+            ] + t3AntigravityExecutables()
         default:
             candidates = []
         }
         return candidates.first { FileManager.default.isExecutableFile(atPath: $0) }
+    }
+
+    /// T3 installs its own Antigravity CLI and records the active release.
+    private static func t3AntigravityExecutables() -> [String] {
+        let root = FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent(".t3/tools/antigravity-acp", isDirectory: true)
+        let platforms = (try? FileManager.default.contentsOfDirectory(atPath: root.path)) ?? []
+        return platforms.filter { $0.hasPrefix("darwin-") }.sorted().compactMap { platform in
+            let directory = root.appendingPathComponent(platform, isDirectory: true)
+            guard let data = try? Data(contentsOf: directory.appendingPathComponent("active.json")),
+                  let active = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let release = active["releaseId"] as? String,
+                  !release.isEmpty, !release.contains("/")
+            else { return nil }
+            return directory
+                .appendingPathComponent("versions/\(release)/antigravity")
+                .path
+        }
     }
 
     static func providerEnvironment(_ profile: AccountProfile) -> [String: String] {
@@ -364,6 +404,11 @@ enum AccountStore {
                 environment.removeValue(forKey: variable)
             }
         }
+        if profile.provider == .gemini {
+            // The CLI otherwise replaces its own binary in the background,
+            // including the copy T3 manages.
+            environment["AGY_CLI_DISABLE_AUTO_UPDATE"] = "true"
+        }
         environment["TERM"] = "xterm-256color"
         return environment
     }
@@ -382,11 +427,17 @@ enum AccountStore {
             }
             return "\(environment) \(quoted(executable)) login"
         }
+        if profile.provider == .gemini {
+            // Antigravity has no login subcommand. Launching it offers Google
+            // sign-in when signed out; `/login` inside the CLI signs in again.
+            return "env AGY_CLI_DISABLE_AUTO_UPDATE=true \(quoted(executable))"
+        }
         let arguments: String
         switch profile.provider {
         case .claude: arguments = "auth login"
         case .codex, .grok: arguments = "login"
         case .muse: arguments = "login"
+        case .gemini: arguments = ""
         }
         let environment: String
         if let home = profile.homePath {
@@ -494,6 +545,87 @@ enum AccountStore {
         return DispatchQueue.main.sync(execute: read)
     }
 
+    struct GeminiCredential: Equatable {
+        let accessToken: String
+        let expiry: Date?
+
+        func isExpired(at date: Date = Date(), margin: TimeInterval = 120) -> Bool {
+            guard let expiry else { return false }
+            return expiry <= date.addingTimeInterval(margin)
+        }
+    }
+
+    /// The Antigravity CLI stores its Google login with go-keyring in the
+    /// generic password `gemini` / `antigravity`. go-keyring writes through
+    /// `/usr/bin/security`, so reading it the same way does not prompt.
+    private static let geminiKeychainService = "gemini"
+    private static let geminiKeychainAccount = "antigravity"
+
+    static func geminiCredentialPresent() -> Bool {
+        run(
+            "/usr/bin/security",
+            ["find-generic-password", "-s", geminiKeychainService, "-a", geminiKeychainAccount],
+            timeout: 8
+        ).status == 0
+    }
+
+    static func geminiCredential() -> GeminiCredential? {
+        let result = run(
+            "/usr/bin/security",
+            ["find-generic-password", "-w", "-s", geminiKeychainService, "-a", geminiKeychainAccount],
+            timeout: 8
+        )
+        guard result.status == 0 else { return nil }
+        return parseGeminiCredential(result.output)
+    }
+
+    static func parseGeminiCredential(_ raw: String) -> GeminiCredential? {
+        let value = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        let data: Data?
+        if value.hasPrefix("go-keyring-base64:") {
+            data = Data(base64Encoded: String(value.dropFirst("go-keyring-base64:".count)))
+        } else if value.hasPrefix("go-keyring-encoded:") {
+            let hex = Array(value.dropFirst("go-keyring-encoded:".count))
+            var bytes: [UInt8] = []
+            var index = 0
+            while index + 1 < hex.count, let byte = UInt8(String(hex[index...index + 1]), radix: 16) {
+                bytes.append(byte)
+                index += 2
+            }
+            data = bytes.count * 2 == hex.count ? Data(bytes) : nil
+        } else {
+            data = Data(value.utf8)
+        }
+        guard let data,
+              let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+        else { return nil }
+        let token = (root["token"] as? [String: Any]) ?? root
+        guard let accessToken = (token["access_token"] as? String)?
+            .trimmingCharacters(in: .whitespacesAndNewlines),
+              !accessToken.isEmpty
+        else { return nil }
+        return GeminiCredential(accessToken: accessToken, expiry: parseRFC3339(token["expiry"] as? String))
+    }
+
+    /// Go writes expiry with up to nanosecond precision and a numeric offset.
+    static func parseRFC3339(_ value: String?) -> Date? {
+        guard let value else { return nil }
+        let plain = ISO8601DateFormatter()
+        if let date = plain.date(from: value) { return date }
+        guard let match = value.range(of: #"\.[0-9]+"#, options: .regularExpression) else { return nil }
+        let fraction = Double("0" + value[match]) ?? 0
+        var trimmed = value
+        trimmed.removeSubrange(match)
+        return plain.date(from: trimmed)?.addingTimeInterval(fraction)
+    }
+
+    /// Lets the official CLI refresh an expired Google token. Listing models
+    /// signs the CLI in, refreshes the token, and stores it back in Keychain.
+    static func refreshGeminiLogin(_ profile: AccountProfile) -> Bool {
+        guard let agy = executable(profile.provider.cliName) else { return false }
+        return run(agy, ["models"], environment: providerEnvironment(profile), timeout: 30).status == 0
+    }
+
     @discardableResult
     static func run(
         _ path: String,
@@ -538,6 +670,42 @@ enum ProviderClient {
         case .codex: return fetchCodex(profile)
         case .grok: return fetchGrok(profile)
         case .muse: return fetchMuse(profile)
+        case .gemini: return fetchGemini(profile)
+        }
+    }
+
+    private static func fetchGemini(_ profile: AccountProfile) -> (ProviderUsage?, String) {
+        guard var credential = AccountStore.geminiCredential() else {
+            return (nil, "Sign in to Antigravity to refresh")
+        }
+        var refreshed = false
+        if credential.isExpired() {
+            refreshed = true
+            guard AccountStore.refreshGeminiLogin(profile),
+                  let renewed = AccountStore.geminiCredential(),
+                  !renewed.isExpired(margin: 0)
+            else {
+                return (nil, AccountStore.executable(profile.provider.cliName) == nil
+                    ? "Antigravity CLI not found"
+                    : "Sign in to Antigravity to refresh")
+            }
+            credential = renewed
+        }
+
+        switch UsageAPI.fetchGemini(token: credential.accessToken) {
+        case .success(let usage):
+            return (usage, "")
+        case .failure(.unauthorized) where !refreshed:
+            guard AccountStore.refreshGeminiLogin(profile),
+                  let renewed = AccountStore.geminiCredential(),
+                  renewed != credential
+            else { return (nil, "Sign in to Antigravity to refresh") }
+            switch UsageAPI.fetchGemini(token: renewed.accessToken) {
+            case .success(let usage): return (usage, "")
+            case .failure(let failure): return (nil, failure.message)
+            }
+        case .failure(let failure):
+            return (nil, failure.message)
         }
     }
 

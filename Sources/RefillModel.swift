@@ -90,16 +90,24 @@ final class RefillModel: ObservableObject {
         refreshAll()
     }
 
-    func adoptMuseAccountIfNeeded() {
-        let key = "did-adopt-muse-account"
+    /// Existing registries predate newer providers. Add each newly supported
+    /// provider's local login once, so removing it later sticks.
+    func adoptNewProviderAccountsIfNeeded() {
+        for provider in [Provider.muse, .gemini] {
+            adoptAccountIfNeeded(provider)
+        }
+    }
+
+    private func adoptAccountIfNeeded(_ provider: Provider) {
+        let key = "did-adopt-\(provider.rawValue)-account"
         guard !UserDefaults.standard.bool(forKey: key) else { return }
-        if accounts.contains(where: { $0.provider == .muse }) {
+        if accounts.contains(where: { $0.provider == provider }) {
             UserDefaults.standard.set(true, forKey: key)
             return
         }
-        guard let profiles = try? AccountStore.includeDiscoveredMuse() else { return }
+        guard let profiles = try? AccountStore.includeDiscovered(provider) else { return }
         UserDefaults.standard.set(true, forKey: key)
-        guard profiles.contains(where: { $0.provider == .muse }) else { return }
+        guard profiles.contains(where: { $0.provider == provider }) else { return }
         accounts = profiles
         hydrateCachedStates()
     }
@@ -213,6 +221,7 @@ final class RefillModel: ObservableObject {
             AccountProfile(id: "codex:one", provider: .codex, name: "Codex 1", homePath: nil, source: "T3"),
             AccountProfile(id: "codex:two", provider: .codex, name: "Codex 2", homePath: nil, source: "T3"),
             AccountProfile(id: "grok:default", provider: .grok, name: "Grok", homePath: nil, source: "local"),
+            AccountProfile(id: "gemini:default", provider: .gemini, name: "Gemini", homePath: nil, source: "local"),
         ]
         func usage(_ values: [(String, Double, TimeInterval)]) -> ProviderUsage {
             ProviderUsage(windows: values.map {
@@ -232,6 +241,7 @@ final class RefillModel: ObservableObject {
             profiles[3].id: .fresh(usage([("5 hours", 44, 7_200), ("Weekly", 22, 518_400)])),
             profiles[4].id: .stale(usage([("5 hours", 91, 3_600), ("Weekly", 48, 259_200)]), "Offline"),
             profiles[5].id: .fresh(usage([("Weekly", 35, 432_000)])),
+            profiles[6].id: .fresh(usage([("Pro", 64, 9_000), ("Flash", 18, 9_000)])),
         ]
         let model = RefillModel(accounts: profiles, states: states)
         model.lastRefresh = now.addingTimeInterval(-30)

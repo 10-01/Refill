@@ -30,6 +30,23 @@ The Grok CLI does not expose an equivalent machine-readable command. Refill runs
 
 Refill reads the Muse Code OAuth token for each home. On macOS the default login keeps that token in the Keychain item `ai.meta.dev.credentials` / `meta`, which `~/.config/muse/auth.json` points at with `storage: "keychain"`. Refill asks the Security framework for that item, so macOS can prompt once to allow Refill. An `access_token` written into a home's `auth.json` is used instead when present. Refill then sends the same request Muse Code sends at startup, `POST https://api.meta.ai/muse-code/key` with `{"onboard": false}` and `x-api-version: 1.0.0`. The `subs_usage.window` and `subs_usage.weekly` objects become the five-hour and weekly rows. The response also returns an API key. Refill drops that field before it builds the quota model and does not store it. The endpoint is rate-limited, so a 429 keeps the previous reading and marks it stale.
 
+### Gemini
+
+Gemini quota comes from the Antigravity CLI's Google login. The CLI stores it with go-keyring as the generic password `gemini` / `antigravity`, base64 JSON behind a `go-keyring-base64:` prefix. go-keyring writes through `/usr/bin/security`, so Refill reads it the same way without a Keychain prompt. Only `token.access_token` and `token.expiry` are used. The refresh token is never read into a request.
+
+Refill then makes two of the calls Antigravity makes against `https://cloudcode-pa.googleapis.com/v1internal:`:
+
+1. `loadCodeAssist` returns the account's Code Assist project and plan, for example `g1-pro-tier` (Google AI Pro).
+2. `retrieveUserQuota` with that project returns per-model buckets with `remainingFraction` and `resetTime`. `gemini-*-pro*` models become the Pro row and non-lite, non-image `gemini-*flash*` models become the Flash row. Each row shows its tightest model. If Google renames both families, the remaining `gemini-*` models form one Gemini row.
+
+The same buckets include Claude and GPT models that the subscription offers in Antigravity, and `retrieveUserQuotaSummary` reports their shared five-hour and weekly pool. Refill leaves both out so the Gemini account shows only Gemini quota.
+
+Google routes these calls by client. The user agent must name Antigravity, so Refill sends `Refill/1 (antigravity)`. Without it, the same token reaches the retired Gemini Code Assist for individuals tier, which returns no project and answers quota calls with 403. Google's JSON omits a zero `remainingFraction`, so a bucket with a reset time and no fraction is read as exhausted.
+
+Access tokens last one hour. When the stored token is expired, or a call returns 401, Refill runs `agy models` once. The official CLI refreshes the token and writes it back to Keychain. Refill sets `AGY_CLI_DISABLE_AUTO_UPDATE=true` for that run, because the CLI otherwise replaces its own binary in the background, including T3's managed copy. Refill looks for `agy` in `~/.local/bin`, Homebrew, and `/usr/local/bin`, then falls back to the active release in `~/.t3/tools/antigravity-acp`. These are internal Google endpoints and may change with Antigravity releases.
+
+Antigravity keeps one Google login per Mac whatever its data directory, so Gemini has a single default account and no isolated sign-in.
+
 ## Refresh policy
 
 Refill refreshes on launch, every five minutes with timer tolerance, on wake, and when an older popover is opened. Repeated requests during an active refresh collapse into one follow-up refresh. The UI never waits synchronously for network or CLI work.
